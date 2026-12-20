@@ -87,6 +87,18 @@ public class Database implements AutoCloseable {
                 floor INTEGER NOT NULL,
                 score INTEGER NOT NULL,
                 achieved_at TEXT NOT NULL
+            )""",
+            """
+            CREATE TABLE IF NOT EXISTS game_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                character_name TEXT NOT NULL,
+                action TEXT NOT NULL,
+                floor INTEGER NOT NULL,
+                x INTEGER NOT NULL,
+                y INTEGER NOT NULL,
+                facing TEXT NOT NULL,
+                detail TEXT,
+                created_at TEXT NOT NULL
             )"""
     };
 

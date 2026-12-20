@@ -4,6 +4,7 @@ import drpg.db.Database;
 import drpg.db.DefaultData;
 import drpg.db.EnemyDao;
 import drpg.db.HighScoreDao;
+import drpg.db.HistoryDao;
 import drpg.db.ItemDao;
 import drpg.db.SaveGameDao;
 import drpg.game.AutoSaver;
@@ -70,6 +71,7 @@ public class GameFrame extends JFrame {
     private EnemyDao enemyDao;
     private SaveGameDao saveDao;
     private HighScoreDao scoreDao;
+    private HistoryDao historyDao;
 
     private GameSession session;
     private EnemyMover enemyMover;
@@ -126,6 +128,7 @@ public class GameFrame extends JFrame {
                     enemyDao = new EnemyDao(database);
                     saveDao = new SaveGameDao(database);
                     scoreDao = new HighScoreDao(database);
+                    historyDao = new HistoryDao(database);
                     menuPanel.setReady(true, true, "Database: " + Database.DEFAULT_FILE);
                 } catch (InterruptedException | ExecutionException e) {
                     menuPanel.setReady(true, false, "No database - saving disabled");
@@ -237,6 +240,7 @@ public class GameFrame extends JFrame {
     private void beginSession(GameSession newSession) {
         stopBackgroundThreads();
         session = newSession;
+        session.setHistory(historyDao);
         gamePanel.setSession(session);
         enemyMover = new EnemyMover(session, gamePanel::refresh, this::startCombat);
         enemyMover.start();

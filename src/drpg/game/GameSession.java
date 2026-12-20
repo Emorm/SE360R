@@ -4,6 +4,7 @@ import drpg.combat.CombatAction;
 import drpg.combat.CombatEngine;
 import drpg.combat.CombatOutcome;
 import drpg.combat.Dice;
+import drpg.db.HistoryDao;
 import drpg.dungeon.Direction;
 import drpg.dungeon.Dungeon;
 import drpg.dungeon.DungeonGenerator;
@@ -19,6 +20,7 @@ import drpg.model.Stats;
 import drpg.util.RandomTable;
 
 import java.awt.Point;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +65,7 @@ public class GameSession {
     private CombatEngine combat;
     private Encounter encounter;
     private boolean gameOver;
+    private HistoryDao history;   // null = history is not recorded
 
     /** Creates a session without a floor. Call {@link #enterFloor(int)} before playing. */
     public GameSession(Player player, long seed, List<EnemyTemplate> enemyTemplates, List<Item> itemCatalog,
@@ -160,7 +163,26 @@ public class GameSession {
         enterFloor(floor + 1);
         player.heal(player.maxHp() / 4);
         player.restoreMp(player.maxMp());
+        record("DESCEND", "Went down to floor " + floor);
         return true;
+    }
+
+    // ---- history ---------------------------------------------------------------
+
+    public synchronized void setHistory(HistoryDao history) {
+        this.history = history;
+    }
+
+    /** Writes one move into the game_history table. */
+    private void record(String action, String detail) {
+        if (history == null) {
+            return;
+        }
+        try {
+            history.add(player.name(), action, floor, x, y, facing.name(), detail);
+        } catch (SQLException e) {
+            System.err.println("Could not record history: " + e.getMessage());
+        }
     }
 
     private void spawnRoamers() {
@@ -218,6 +240,7 @@ public class GameSession {
         if (canAct()) {
             facing = facing.left();
             reveal();
+            record("TURN_LEFT", "Now facing " + facing);
         }
     }
 
@@ -225,6 +248,7 @@ public class GameSession {
         if (canAct()) {
             facing = facing.right();
             reveal();
+            record("TURN_RIGHT", "Now facing " + facing);
         }
     }
 
@@ -239,6 +263,7 @@ public class GameSession {
         int nx = x + direction.dx;
         int ny = y + direction.dy;
         if (!dungeon.isWalkable(nx, ny)) {
+            record("BLOCKED", "Bumped into a wall going " + direction);
             return new MoveResult(MoveResult.Status.BLOCKED, null, List.of("You bump into a wall."));
         }
         x = nx;
@@ -251,6 +276,7 @@ public class GameSession {
             player.heal(1);
         }
         reveal();
+        record("MOVE", "Moved " + direction);
 
         List<String> messages = new ArrayList<>();
         if (dungeon.isStairs(x, y)) {
@@ -354,6 +380,7 @@ public class GameSession {
         Enemy enemy = new Enemy(template, floor);
         encounter = new Encounter(enemy, source);
         combat = new CombatEngine(player, enemy, dice);
+        record("ENCOUNTER", "Met a " + enemy.name());
         return encounter;
     }
 
@@ -361,7 +388,9 @@ public class GameSession {
         if (combat == null) {
             throw new IllegalStateException("Not in combat");
         }
-        return combat.perform(action);
+        List<String> messages = combat.perform(action);
+        record(action.name(), String.join(" ", messages));
+        return messages;
     }
 
     public synchronized CombatOutcome combatOutcome() {
@@ -375,6 +404,7 @@ public class GameSession {
         }
         List<String> messages = new ArrayList<>();
         Enemy enemy = encounter.enemy();
+        record(combat.outcome().name(), "Fight against " + enemy.name() + " ended");
         switch (combat.outcome()) {
             case VICTORY -> {
                 int gold = enemy.goldReward() + random.nextInt(enemy.goldReward() + 1);
