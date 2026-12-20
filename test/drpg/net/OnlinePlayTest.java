@@ -18,6 +18,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -51,6 +52,11 @@ class OnlinePlayTest {
         BlockingQueue<String> events = new LinkedBlockingQueue<>();
         NetClient client = new NetClient(Runnable::run);
         client.addListener(new NetClient.Listener() {
+            @Override
+            public void onInfo(String text) {
+                events.add("INFO " + text);
+            }
+
             @Override
             public void onExpedition(long seed) {
                 events.add("EXPEDITION " + seed);
@@ -211,5 +217,27 @@ class OnlinePlayTest {
         server.startInBackground();
         assertEquals(List.of(new Protocol.ScoreEntry("Ege", 700, 4, "Thief")), server.leaderboard());
         assertEquals(1, server.database().count("chat_messages"));
+    }
+
+    @Test
+    void operatorConsoleCommands() throws Exception {
+        BlockingQueue<String> ege = connect("Ege");
+        assertTrue(server.command("players").contains("Ege - in the lobby"));
+        assertEquals("No scores yet.", server.command("top"));
+        assertEquals("Usage: say <text>", server.command("say"));
+        assertTrue(server.command("dance").startsWith("Unknown command"));
+
+        server.command("say The arena closes at midnight");
+        assertEquals("INFO [Server] The arena closes at midnight", next(ege, "INFO [Server]"));
+        server.database().flush();
+        assertEquals(1, server.database().count("chat_messages"));
+
+        assertEquals("Server stopped.", server.command("STOP"));
+        server.stop(); // a second stop (e.g. from the shutdown hook) does nothing
+        long deadline = System.currentTimeMillis() + 5000;
+        while (client(0).isConnected() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertFalse(client(0).isConnected(), "stop disconnects everyone");
     }
 }

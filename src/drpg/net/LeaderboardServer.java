@@ -32,6 +32,9 @@ import java.util.concurrent.Executors;
  * <p>The accept loop hands every new socket to its own handler thread (a thread pool), so one slow
  * client never blocks the others. Everything that happens is logged in {@code server.db}.
  * Run it with: {@code java -cp "out/classes;lib/*" drpg.net.LeaderboardServer [port]}</p>
+ *
+ * <p>Like the ThreadMyServer example of the course, the main thread reads commands from the keyboard
+ * ({@code help}, {@code players}, {@code say}, {@code top}, {@code stop}) while another thread accepts clients.</p>
  */
 public class LeaderboardServer {
 
@@ -48,6 +51,7 @@ public class LeaderboardServer {
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final DuelManager duels;
     private volatile boolean running;
+    private boolean stopped;
     private ServerSocket serverSocket;
 
     /** A server with an in-memory database (used by the tests). */
@@ -92,9 +96,85 @@ public class LeaderboardServer {
         LeaderboardServer server = new LeaderboardServer(port, ServerDatabase.openFile(ServerDatabase.DEFAULT_FILE),
                 dailySeed());
         server.open();
+        // Ctrl+C or closing the window still closes server.db properly
+        Runtime.getRuntime().addShutdownHook(new Thread(server::stop, "server-shutdown"));
+        Thread acceptor = new Thread(server::acceptLoop, "server-accept");
+        acceptor.start();
         System.out.println("Dungeon Delver server listening on port " + server.port() + ". Today's expedition seed: "
-                + server.expeditionSeed() + ". Log: " + ServerDatabase.DEFAULT_FILE + ". Press Ctrl+C to stop.");
-        server.acceptLoop();
+                + server.expeditionSeed() + ". Log: " + ServerDatabase.DEFAULT_FILE + ".");
+        System.out.println("Type 'help' for commands, 'stop' to shut down.");
+
+        BufferedReader keyboard = new BufferedReader(new InputStreamReader(System.in));
+        String line;
+        while ((line = keyboard.readLine()) != null) {
+            String reply = server.command(line);
+            if (!reply.isEmpty()) {
+                System.out.println(reply);
+            }
+            if (!server.running) {
+                break;
+            }
+        }
+        // no keyboard (input closed): keep serving until the process is stopped
+        try {
+            acceptor.join();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
+    /** Runs one console command typed by the server operator and returns the answer to print. */
+    String command(String line) {
+        String text = line.strip();
+        String word = text.split("\\s+", 2)[0].toLowerCase();
+        String rest = text.length() > word.length() ? text.substring(word.length()).strip() : "";
+        switch (word) {
+            case "" -> {
+                return "";
+            }
+            case "help" -> {
+                return """
+                        help          this list
+                        players       who is online and what they are doing
+                        say <text>    send a message from the server to everyone
+                        top           the leaderboard
+                        stop          disconnect everyone, close server.db and quit""";
+            }
+            case "players" -> {
+                StringBuilder sb = new StringBuilder(clients.size() + " connection(s)");
+                for (ClientHandler c : clients) {
+                    sb.append("\n  ").append(c.name == null ? "(no name yet)" : c.name + " - " + c.status());
+                }
+                return sb.toString();
+            }
+            case "say" -> {
+                if (rest.isEmpty()) {
+                    return "Usage: say <text>";
+                }
+                String message = clean(rest, Protocol.MAX_CHAT_LENGTH);
+                broadcast(Protocol.encode(Protocol.INFO, "[Server] " + message));
+                db.chat("[Server]", message);
+                return "Sent to " + clients.size() + " player(s).";
+            }
+            case "top" -> {
+                List<Protocol.ScoreEntry> board = leaderboard();
+                StringBuilder sb = new StringBuilder(board.isEmpty() ? "No scores yet." : "");
+                for (int i = 0; i < board.size(); i++) {
+                    Protocol.ScoreEntry e = board.get(i);
+                    sb.append(i == 0 ? "" : "\n").append(i + 1).append(". ").append(e.name()).append("  ")
+                            .append(e.score()).append(" points, floor ").append(e.floor()).append(", ")
+                            .append(e.characterClass());
+                }
+                return sb.toString();
+            }
+            case "stop" -> {
+                stop();
+                return "Server stopped.";
+            }
+            default -> {
+                return "Unknown command '" + word + "'. Type 'help'.";
+            }
+        }
     }
 
     /** Binds the server socket and loads the leaderboard. Port 0 picks any free port (useful in tests). */
@@ -146,7 +226,14 @@ public class LeaderboardServer {
         }
     }
 
+    /** Disconnects everyone and closes server.db. Safe to call twice (console and shutdown hook). */
     public void stop() {
+        synchronized (this) {
+            if (stopped) {
+                return;
+            }
+            stopped = true;
+        }
         running = false;
         try {
             if (serverSocket != null) {

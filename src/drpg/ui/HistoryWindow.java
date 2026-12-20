@@ -18,6 +18,8 @@ import javax.swing.JTextArea;
 import javax.swing.ListSelectionModel;
 import javax.swing.SwingWorker;
 import javax.swing.event.ListSelectionEvent;
+import javax.swing.event.TableModelEvent;
+import javax.swing.event.TableModelListener;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
@@ -30,7 +32,8 @@ import java.util.concurrent.ExecutionException;
 /**
  * The history browser: everything the game wrote into SQLite, for the curious.
  * <ul>
- *   <li><b>Runs</b>: every play session. Selecting one shows its every step and every character copy.</li>
+ *   <li><b>Runs</b>: every play session. Selecting one shows its every step and every character copy.
+ *       Double-click the <i>notes</i> cell of a run to write about it; the note is saved to the database.</li>
  *   <li><b>Statistics</b>: ready-made SQL views (kills per enemy, deaths, duels, ...).</li>
  *   <li><b>SQL</b>: a read-only console for your own SELECT queries.</li>
  * </ul>
@@ -60,7 +63,7 @@ public class HistoryWindow extends JDialog {
     private final HistoryDao dao;
     private final HistoryRecorder recorder;
 
-    private final ResultTableModel runsModel = new ResultTableModel();
+    private final ResultTableModel runsModel = new ResultTableModel("notes");
     private final ResultTableModel stepsModel = new ResultTableModel();
     private final ResultTableModel snapshotsModel = new ResultTableModel();
     private final ResultTableModel statsModel = new ResultTableModel();
@@ -130,6 +133,9 @@ public class HistoryWindow extends JDialog {
                 loadSelectedRun();
             }
         });
+        // TableModelEvent: the user edited a run's notes -> save them
+        runsModel.addTableModelListener(new NotesSaver());
+
         JTabbedPane detail = new JTabbedPane();
         detail.addTab("Every step", scroll(table(stepsModel)));
         detail.addTab("Character over time", scroll(table(snapshotsModel)));
@@ -246,6 +252,43 @@ public class HistoryWindow extends JDialog {
                 }
             }
         }.execute();
+    }
+
+    /** Writes an edited note to the {@code runs} table (the "update the database" step of MVC). */
+    private class NotesSaver implements TableModelListener {
+        @Override
+        public void tableChanged(TableModelEvent e) {
+            int column = e.getColumn();
+            int row = e.getFirstRow();
+            if (e.getType() != TableModelEvent.UPDATE || column == TableModelEvent.ALL_COLUMNS
+                    || row < 0 || row != e.getLastRow() || !runsModel.isCellEditable(row, column)) {
+                return; // a reload, not an edit
+            }
+            Object id = runsModel.value(row, "id");
+            String notes = String.valueOf(runsModel.getValueAt(row, column));
+            if (!(id instanceof Number runId)) {
+                return;
+            }
+            new SwingWorker<Void, Void>() {
+                @Override
+                protected Void doInBackground() throws SQLException {
+                    dao.setRunNotes(runId.longValue(), notes);
+                    return null;
+                }
+
+                @Override
+                protected void done() {
+                    try {
+                        get();
+                        status.setText("Saved the note for run #" + runId + ".");
+                    } catch (ExecutionException ex) {
+                        status.setText("Could not save the note: " + ex.getCause().getMessage());
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }.execute();
+        }
     }
 
     /** Runs a query on a worker thread and hands the result to {@code show} on the EDT. */

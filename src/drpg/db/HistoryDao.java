@@ -228,6 +228,26 @@ public class HistoryDao {
     }
 
     /** Every run, newest first (from the {@code v_runs} view). */
+    /** Longest note a player can write about a run. */
+    public static final int MAX_NOTES = 200;
+
+    /** Stores the player's note about a run (edited in the Runs table of the history window). */
+    public void setRunNotes(long runId, String notes) throws SQLException {
+        String text = notes == null ? "" : notes.strip();
+        if (text.length() > MAX_NOTES) {
+            text = text.substring(0, MAX_NOTES);
+        }
+        synchronized (db) {
+            try (PreparedStatement ps = db.connection().prepareStatement("UPDATE runs SET notes = ? WHERE id = ?")) {
+                ps.setString(1, text);
+                ps.setLong(2, runId);
+                if (ps.executeUpdate() != 1) {
+                    throw new SQLException("No run with id " + runId);
+                }
+            }
+        }
+    }
+
     public Table runs() throws SQLException {
         return query("SELECT * FROM v_runs ORDER BY id DESC");
     }

@@ -149,7 +149,7 @@ public class Database implements AutoCloseable {
 
     /**
      * Columns added to {@code game_history} after its first version. Databases created by the first
-     * version get them with ALTER TABLE (see {@link #upgradeHistoryTable()}).
+     * version get them with ALTER TABLE (see {@link #addMissingColumns}).
      */
     private static final String[][] HISTORY_COLUMNS = {
             {"run_id", "INTEGER REFERENCES runs(id)"},
@@ -161,6 +161,11 @@ public class Database implements AutoCloseable {
             {"mp", "INTEGER NOT NULL DEFAULT 0"},
             {"max_mp", "INTEGER NOT NULL DEFAULT 0"},
             {"gold", "INTEGER NOT NULL DEFAULT 0"}
+    };
+
+    /** Columns added to {@code runs} after its first version. */
+    private static final String[][] RUNS_COLUMNS = {
+            {"notes", "TEXT NOT NULL DEFAULT ''"} // the player's own words about a run, edited in the history window
     };
 
     /** Indexes and views, created after the tables are complete. Also handy in DB Browser for SQLite. */
@@ -176,7 +181,7 @@ public class Database implements AutoCloseable {
                    COALESCE(SUM(h.action = 'MOVE'), 0) AS steps,
                    COALESCE(SUM(h.action = 'VICTORY'), 0) AS kills,
                    COALESCE(SUM(h.action IN ('ATTACK', 'ABILITY', 'POTION', 'FLEE')), 0) AS combat_rounds,
-                   COUNT(h.id) AS events
+                   COUNT(h.id) AS events, r.notes
             FROM runs r LEFT JOIN game_history h ON h.run_id = r.id
             GROUP BY r.id""",
             """
@@ -219,7 +224,8 @@ public class Database implements AutoCloseable {
             st.execute("PRAGMA foreign_keys = ON");
         }
         createSchema();
-        upgradeHistoryTable();
+        addMissingColumns("game_history", HISTORY_COLUMNS);
+        addMissingColumns("runs", RUNS_COLUMNS);
         createViews();
         seedDefaults();
     }
@@ -247,29 +253,35 @@ public class Database implements AutoCloseable {
     }
 
     /**
-     * Adds the newer {@code game_history} columns to a database made by an older version of the game.
-     * {@link DatabaseMetaData} tells which columns the table already has.
+     * Adds newer columns to a table made by an older version of the game. {@link DatabaseMetaData}
+     * tells which columns the table already has; ALTER TABLE adds the rest and keeps every old row.
      */
-    private synchronized void upgradeHistoryTable() throws SQLException {
+    private synchronized void addMissingColumns(String table, String[][] columns) throws SQLException {
         Set<String> existing = new HashSet<>();
         DatabaseMetaData meta = connection.getMetaData();
-        try (ResultSet rs = meta.getColumns(null, null, "game_history", null)) {
+        try (ResultSet rs = meta.getColumns(null, null, table, null)) {
             while (rs.next()) {
                 existing.add(rs.getString("COLUMN_NAME").toLowerCase());
             }
         }
         try (Statement st = connection.createStatement()) {
-            for (String[] column : HISTORY_COLUMNS) {
+            for (String[] column : columns) {
                 if (!existing.contains(column[0])) {
-                    st.execute("ALTER TABLE game_history ADD COLUMN " + column[0] + " " + column[1]);
+                    st.execute("ALTER TABLE " + table + " ADD COLUMN " + column[0] + " " + column[1]);
                 }
             }
         }
     }
 
+    /** Views store no data, so they are rebuilt on every start: an older version of a view is replaced. */
     private synchronized void createViews() throws SQLException {
         try (Statement st = connection.createStatement()) {
             for (String sql : VIEWS) {
+                String prefix = "CREATE VIEW IF NOT EXISTS ";
+                if (sql.startsWith(prefix)) {
+                    String name = sql.substring(prefix.length()).split("\\s+")[0];
+                    st.execute("DROP VIEW IF EXISTS " + name);
+                }
                 st.execute(sql);
             }
         }
