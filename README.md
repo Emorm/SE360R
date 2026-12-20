@@ -37,6 +37,24 @@ After that, the two players can:
 - **Share a dungeon.** Go to **New Game** and press **Expedition** to use the server's seed of the day. Every player on that seed is in the same dungeon. Other adventurers appear as cyan figures in the 3D view and on the map, and their victories and deaths show up in your log.
 - **Duel.** Select a player in the lobby and press **Challenge to a duel**. Duels are turn-based: Attack, Ability or Defend (keys 1, 2, 3), with 30 seconds per turn. The server rolls all the dice. Each fighter starts with full HP, so a lost duel never kills your hero. The winner gets XP and gold, and the loser gets a little XP.
 
+### Playing on two laptops
+
+Two laptops on the same Wi-Fi or home network can play together. Laptop A runs the server, and both laptops run the game. Both need JDK 17 or newer and a copy of this project.
+
+1. **Laptop A: start the server.** Run `server.bat`. When Windows Firewall asks about Java, click **Allow** with **Private networks** ticked.
+2. **Laptop A: find its address.** Run `ipconfig` in a command prompt and note the **IPv4 Address** of the Wi-Fi adapter, for example `192.168.1.42`.
+3. **Laptop A: join.** Run `run.bat`, open **Online Lobby**, keep `localhost` and press **Connect**.
+4. **Laptop B: join.** Run `run.bat`, open **Online Lobby**, type laptop A's address (`192.168.1.42`) and press **Connect**.
+5. **Play.** Both players appear in the lobby and can chat and duel. To share the dungeon, both press **Expedition** on the New Game screen.
+
+If laptop B cannot connect:
+
+- **Firewall:** on laptop A, open Windows Defender Firewall, choose *Allow an app through firewall*, and tick Java for private networks.
+- **Wrong address:** laptop B must use laptop A's address. On laptop B, `localhost` means laptop B itself.
+- **School or public Wi-Fi:** these networks often stop devices from reaching each other. Use a phone hotspot that both laptops join, or install [Tailscale](https://tailscale.com) on both and use laptop A's Tailscale address (`100.x.x.x`).
+
+Players in different places can connect the same way through Tailscale, ZeroTier or Hamachi, or by forwarding port 5555 on the host's router.
+
 ## How to play
 
 1. **New Game.** Enter a name, pick a class and spend 12 points on Strength, Intelligence, Dexterity and Constitution. The class bonuses are added on top. The dungeon seed is random, but you can type your own. The same seed always gives the same dungeon.

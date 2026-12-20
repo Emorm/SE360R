@@ -46,13 +46,11 @@ public class LobbyWindow extends JDialog implements NetClient.Listener {
     private final JList<Protocol.PlayerInfo> playerList = Theme.dark(new JList<>(players));
     private final JButton challengeButton = Theme.button("Challenge to a duel");
     private final JLabel expeditionLabel = Theme.label(" ", Theme.MONO_SMALL, Theme.PEER);
-    private final Consumer<String> challenger;
 
     public LobbyWindow(JFrame owner, NetClient client, Supplier<String> defaultName, Consumer<String> challenger) {
         super(owner, "Online Lobby", false);
         this.client = client;
         this.defaultName = defaultName;
-        this.challenger = challenger;
         client.addListener(this);
 
         JPanel root = new JPanel(new BorderLayout(6, 6));
