@@ -5,6 +5,8 @@ import drpg.dungeon.DungeonGenerator;
 import drpg.dungeon.Tile;
 import drpg.game.GameSession;
 import drpg.game.ViewSnapshot;
+import drpg.net.Peers;
+import drpg.net.Protocol;
 
 import javax.swing.JComponent;
 import java.awt.Color;
@@ -19,9 +21,15 @@ import java.awt.RenderingHints;
 public class MiniMap extends JComponent {
 
     private GameSession session;
+    private Peers peers;
 
     public MiniMap() {
         setPreferredSize(new Dimension(DungeonGenerator.WIDTH * 8, DungeonGenerator.HEIGHT * 8));
+    }
+
+    /** Other adventurers to draw (online play), or null. */
+    public void setPeers(Peers peers) {
+        this.peers = peers;
     }
 
     public void setSession(GameSession session) {
@@ -64,6 +72,14 @@ public class MiniMap extends JComponent {
         for (Point p : v.enemies()) {
             if (v.isExplored(p.x, p.y)) {
                 g.fillOval(ox + p.x * cell + 1, oy + p.y * cell + 1, cell - 2, cell - 2);
+            }
+        }
+
+        // other adventurers in the same dungeon: always shown, they carry their own torches
+        if (peers != null) {
+            g.setColor(Theme.PEER);
+            for (Protocol.Peer p : peers.onFloor(v.floor())) {
+                g.fillRect(ox + p.x() * cell, oy + p.y() * cell, cell, cell);
             }
         }
 

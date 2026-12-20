@@ -1,6 +1,7 @@
 package drpg.game;
 
 import drpg.db.SaveGameDao;
+import drpg.history.EventType;
 import drpg.model.SaveGame;
 
 import javax.swing.SwingUtilities;
@@ -42,6 +43,7 @@ public class AutoSaver {
         SaveGame snapshot = session.snapshot();
         try {
             dao.save(snapshot);
+            session.recordEvent(EventType.AUTOSAVED, "", "Autosaved", false);
             SwingUtilities.invokeLater(() -> status.accept("[Autosaved]"));
         } catch (SQLException e) {
             SwingUtilities.invokeLater(() -> status.accept("[Autosave failed: " + e.getMessage() + "]"));

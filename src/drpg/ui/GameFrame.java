@@ -1,5 +1,7 @@
 package drpg.ui;
 
+import drpg.combat.DuelAction;
+import drpg.combat.Fighter;
 import drpg.db.Database;
 import drpg.db.DefaultData;
 import drpg.db.EnemyDao;
@@ -12,6 +14,10 @@ import drpg.game.Encounter;
 import drpg.game.EnemyMover;
 import drpg.game.GameSession;
 import drpg.game.StartingKit;
+import drpg.history.EventType;
+import drpg.history.GameEvent;
+import drpg.history.HistoryRecorder;
+import drpg.history.RunInfo;
 import drpg.io.CharacterArchive;
 import drpg.io.CharacterFile;
 import drpg.io.Chronicle;
@@ -22,6 +28,7 @@ import drpg.model.Item;
 import drpg.model.Player;
 import drpg.model.SaveGame;
 import drpg.net.NetClient;
+import drpg.net.Peers;
 import drpg.net.Protocol;
 
 import javax.swing.JFileChooser;
@@ -41,6 +48,7 @@ import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 
 /**
  * Main window. Switches between the screens with a CardLayout and owns the database, the network
@@ -65,6 +73,10 @@ public class GameFrame extends JFrame {
     private final Chronicle chronicle = new Chronicle(new File(Chronicle.DEFAULT_FILE));
     private final JFileChooser fileChooser = new JFileChooser(new File("."));
     private LobbyWindow lobby;
+    private final Peers peers = new Peers();
+    private DuelWindow duelWindow;
+    private String lastPosition; // the last POS sent, so unchanged positions are not sent again
+    private HistoryWindow historyWindow;
 
     private Database database;
     private ItemDao itemDao;
@@ -72,6 +84,8 @@ public class GameFrame extends JFrame {
     private SaveGameDao saveDao;
     private HighScoreDao scoreDao;
     private HistoryDao historyDao;
+    private HistoryRecorder recorder;
+    private HistoryRecorder.Run currentRun;
 
     private GameSession session;
     private EnemyMover enemyMover;
@@ -103,6 +117,8 @@ public class GameFrame extends JFrame {
         root.add(combatPanel, COMBAT);
         root.setBackground(Theme.BACKGROUND);
         setContentPane(root);
+        gamePanel.setPeers(peers);
+        netClient.addListener(new OnlineHandler());
         setMinimumSize(new Dimension(1000, 700));
         setSize(1200, 800);
         setLocationRelativeTo(null);
@@ -129,6 +145,7 @@ public class GameFrame extends JFrame {
                     saveDao = new SaveGameDao(database);
                     scoreDao = new HighScoreDao(database);
                     historyDao = new HistoryDao(database);
+                    recorder = new HistoryRecorder(historyDao);
                     menuPanel.setReady(true, true, "Database: " + Database.DEFAULT_FILE);
                 } catch (InterruptedException | ExecutionException e) {
                     menuPanel.setReady(true, false, "No database - saving disabled");
@@ -173,7 +190,7 @@ public class GameFrame extends JFrame {
             @Override
             protected void done() {
                 try {
-                    beginSession(get());
+                    beginSession(get(), EventType.RUN_STARTED);
                     gamePanel.log("Welcome, " + player.name() + " the " + player.characterClass().displayName()
                             + ". Dungeon seed: " + seed + ".");
                     gamePanel.log("Find the stairs (>) on each floor and go as deep as you dare.");
@@ -228,7 +245,7 @@ public class GameFrame extends JFrame {
             protected void done() {
                 try {
                     GameSession s = get();
-                    beginSession(s);
+                    beginSession(s, EventType.RUN_LOADED);
                     gamePanel.log("Welcome back, " + s.player().name() + ". You are on floor " + s.floor() + ".");
                 } catch (InterruptedException | ExecutionException e) {
                     showError("Could not load the game: " + rootMessage(e));
@@ -237,10 +254,11 @@ public class GameFrame extends JFrame {
         }.execute();
     }
 
-    private void beginSession(GameSession newSession) {
+    private void beginSession(GameSession newSession, EventType reason) {
         stopBackgroundThreads();
+        endRun("REPLACED");
         session = newSession;
-        session.setHistory(historyDao);
+        startRun(newSession, reason);
         gamePanel.setSession(session);
         enemyMover = new EnemyMover(session, gamePanel::refresh, this::startCombat);
         enemyMover.start();
@@ -249,6 +267,211 @@ public class GameFrame extends JFrame {
             autoSaver.start();
         }
         cards.show(root, GAME);
+    }
+
+    // ---- history -----------------------------------------------------------------------
+
+    /**
+     * Opens a new run in the history and sends every event of the session to the history writer.
+     * Deeds (kills, level ups, descents...) also go to the other players in the same dungeon.
+     */
+    private void startRun(GameSession s, EventType reason) {
+        HistoryRecorder rec = recorder;
+        HistoryRecorder.Run run = rec == null ? null : rec.beginRun(new RunInfo(s.player().name(),
+                s.characterClass().name(), s.seed(), reason), now());
+        currentRun = run;
+        s.setHistory(event -> { // runs on the EDT or on the enemy mover thread
+            if (run != null) {
+                rec.log(run, event);
+            }
+            if (event.type().isDeed() && netClient.isConnected()) {
+                netClient.sendDeed(event.detail());
+            }
+        });
+        s.recordEvent(reason, s.characterClass().displayName(), reason.description() + " (seed " + s.seed()
+                + ", floor " + s.floor() + ")", true);
+        lastPosition = null; // announce the new position online
+    }
+
+    /** Closes the current run in the history and leaves the shared dungeon (no-op without a session). */
+    private void endRun(String reason) {
+        if (session == null) {
+            return;
+        }
+        session.recordEvent(EventType.RUN_ENDED, reason, "Run ended: " + reason, true);
+        session.setHistory((Consumer<GameEvent>) null);
+        if (recorder != null && currentRun != null) {
+            Player p = session.player();
+            recorder.endRun(currentRun, reason, session.score(), session.floor(), p.level(), now());
+        }
+        currentRun = null;
+        if (netClient.isConnected()) {
+            netClient.sendLeave();
+        }
+        peers.clear();
+        lastPosition = null;
+    }
+
+    /** Records an event that is not part of a run (lobby, chat...). */
+    void recordOutside(EventType type, String subject, String detail) {
+        if (recorder == null) {
+            return;
+        }
+        if (session != null && currentRun != null) {
+            session.recordEvent(type, subject, detail, false);
+        } else {
+            String who = netClient.name() != null ? netClient.name() : "-";
+            recorder.log(null, GameEvent.outside(who, type, subject, detail, now()));
+        }
+    }
+
+    // ---- online: shared dungeon and arena --------------------------------------------------
+
+    /** Sends the player's position to the server if it changed. Called after every refresh. */
+    void reportPosition() {
+        if (session == null || session.isGameOver() || !netClient.isConnected()) {
+            return;
+        }
+        Protocol.Position p = new Protocol.Position(session.seed(), session.floor(), session.x(), session.y(),
+                session.facing(), session.characterClass(), session.player().level());
+        String key = p.toString();
+        if (!key.equals(lastPosition)) {
+            lastPosition = key;
+            netClient.sendPosition(p);
+        }
+    }
+
+    /** The expedition seed announced by the server, or null when offline. */
+    public Long expeditionSeed() {
+        return netClient.isConnected() ? netClient.expeditionSeed() : null;
+    }
+
+    /** Challenges another online player to an arena duel with the current hero. */
+    public void challenge(String target) {
+        if (!netClient.isConnected()) {
+            return;
+        }
+        if (session == null || session.isGameOver() || session.inCombat()) {
+            JOptionPane.showMessageDialog(lobby != null && lobby.isShowing() ? lobby : this,
+                    "You need a hero in the dungeon (not in a fight) to enter the arena.", "Arena",
+                    JOptionPane.INFORMATION_MESSAGE);
+            return;
+        }
+        netClient.challenge(target, Fighter.of(session.player()));
+        recordOutside(EventType.DUEL_CHALLENGE, target, "Challenged " + target + " to a duel");
+    }
+
+    /**
+     * Receives everything the server sends (on the EDT). A member inner class, so it can use the
+     * frame's private fields directly.
+     */
+    private class OnlineHandler implements NetClient.Listener {
+
+        @Override
+        public void onExpedition(long seed) {
+            recordOutside(EventType.ONLINE_CONNECTED, String.valueOf(seed),
+                    "Connected as " + netClient.name() + "; today's expedition seed is " + seed);
+            lastPosition = null;
+            reportPosition();
+        }
+
+        @Override
+        public void onChat(String from, String text) {
+            boolean mine = from.equals(netClient.name());
+            recordOutside(mine ? EventType.CHAT_SENT : EventType.CHAT_RECEIVED, from, text);
+        }
+
+        @Override
+        public void onPeer(Protocol.Peer peer) {
+            if (peers.update(peer)) {
+                String who = peer.name() + " (level " + peer.level() + " " + peer.characterClass().displayName() + ")";
+                gamePanel.log("[online] " + who + " is exploring this dungeon too.");
+                recordOutside(EventType.PEER_SEEN, peer.name(), who + " seen on floor " + peer.floor());
+            }
+            gamePanel.repaint();
+        }
+
+        @Override
+        public void onPeerGone(String name) {
+            peers.remove(name);
+            gamePanel.repaint();
+        }
+
+        @Override
+        public void onFeed(String from, String text) {
+            gamePanel.log("[" + from + "] " + text);
+            recordOutside(EventType.FEED, from, text);
+        }
+
+        @Override
+        public void onChallenged(String from, String description) {
+            recordOutside(EventType.DUEL_CHALLENGE, from, "Challenged by " + description);
+            if (session == null || session.isGameOver() || session.inCombat() || duelWindow != null) {
+                netClient.answerChallenge(from, false, null);
+                return;
+            }
+            int answer = JOptionPane.showConfirmDialog(GameFrame.this,
+                    description + " challenges you to an arena duel!\n\n"
+                            + "Both heroes fight at full health and nobody can die. The winner earns XP and gold.\n"
+                            + "Accept?", "Arena challenge", JOptionPane.YES_NO_OPTION, JOptionPane.QUESTION_MESSAGE);
+            boolean accept = answer == JOptionPane.YES_OPTION && session != null && !session.inCombat();
+            netClient.answerChallenge(from, accept, accept ? Fighter.of(session.player()) : null);
+        }
+
+        @Override
+        public void onDuelStart(Protocol.DuelStart start) {
+            if (session == null || session.isGameOver() || session.inCombat() || duelWindow != null) {
+                netClient.duelAction(start.duelId(), DuelAction.YIELD); // busy: give the duel away
+                return;
+            }
+            if (enemyMover != null) {
+                enemyMover.stop(); // the dungeon waits while we are in the arena
+            }
+            recordOutside(EventType.DUEL_STARTED, start.opponent().name(), "Duel against " + start.opponent().describe());
+            duelWindow = new DuelWindow(GameFrame.this, start, action -> netClient.duelAction(start.duelId(), action));
+            duelWindow.setVisible(true); // modal: returns when the window is closed
+            duelWindow = null;
+            if (session != null && enemyMover != null) {
+                enemyMover.start();
+            }
+            gamePanel.refresh();
+        }
+
+        @Override
+        public void onDuelState(Protocol.DuelState state) {
+            if (duelWindow != null && duelWindow.duelId().equals(state.duelId())) {
+                duelWindow.update(state);
+                recordOutside(EventType.DUEL_TURN, state.duelId(), state.log().replace('\n', ' '));
+            }
+        }
+
+        @Override
+        public void onDuelEnd(Protocol.DuelEnd end) {
+            if (duelWindow != null && duelWindow.duelId().equals(end.duelId())) {
+                duelWindow.end(end);
+            }
+            boolean won = end.result() == Protocol.DuelResult.WON;
+            String summary = end.result() + " against " + end.opponent() + " (" + end.reason() + ")";
+            if (session != null && !session.isGameOver()) {
+                gamePanel.log("Arena: " + summary + ". +" + end.xp() + " XP"
+                        + (end.gold() > 0 ? ", +" + end.gold() + " gold." : "."));
+                gamePanel.log(session.applyDuelResult(end.opponent(), won, end.xp(), end.gold()));
+                gamePanel.refresh();
+            } else {
+                recordOutside(EventType.DUEL_ENDED, end.opponent(), summary);
+            }
+        }
+
+        @Override
+        public void onDisconnected() {
+            peers.clear();
+            recordOutside(EventType.ONLINE_DISCONNECTED, "", "Disconnected from the server");
+            gamePanel.repaint();
+        }
+    }
+
+    private static String now() {
+        return LocalDateTime.now().withNano(0).toString();
     }
 
     private void stopBackgroundThreads() {
@@ -286,6 +509,7 @@ public class GameFrame extends JFrame {
 
     private void gameOver(GameSession finished) {
         stopBackgroundThreads();
+        endRun("DIED");
         Player p = finished.player();
         int score = finished.score();
         Map<String, Integer> slain = finished.killTally();
@@ -339,6 +563,7 @@ public class GameFrame extends JFrame {
             return;
         }
         SaveGame snapshot = session.snapshot();
+        session.recordEvent(EventType.SAVED, "", "Saved the game", true);
         new SwingWorker<Void, Void>() {
             @Override
             protected Void doInBackground() throws SQLException {
@@ -363,6 +588,7 @@ public class GameFrame extends JFrame {
             saveGame();
         }
         stopBackgroundThreads();
+        endRun("MENU");
         session = null;
         showMenu();
     }
@@ -423,6 +649,9 @@ public class GameFrame extends JFrame {
                 try {
                     get();
                     gamePanel.log("Character exported to " + target.getName() + ".");
+                    if (session != null) {
+                        session.recordEvent(EventType.EXPORTED, target.getName(), "Exported to " + target, true);
+                    }
                 } catch (InterruptedException | ExecutionException e) {
                     showError("Export failed: " + rootMessage(e));
                 }
@@ -486,7 +715,7 @@ public class GameFrame extends JFrame {
             protected void done() {
                 try {
                     GameSession s = get();
-                    beginSession(s);
+                    beginSession(s, EventType.RUN_IMPORTED);
                     gamePanel.log("Welcome, " + s.player().name() + ". Your journey continues on floor "
                             + s.floor() + ".");
                 } catch (InterruptedException | ExecutionException e) {
@@ -496,9 +725,22 @@ public class GameFrame extends JFrame {
         }.execute();
     }
 
+    /** Opens the history browser (everything recorded in SQLite). */
+    public void showHistory() {
+        if (historyDao == null) {
+            showError("The history needs the database, which could not be opened.");
+            return;
+        }
+        if (historyWindow == null) {
+            historyWindow = new HistoryWindow(this, historyDao, recorder);
+        }
+        historyWindow.open();
+    }
+
     public void openLobby() {
         if (lobby == null) {
-            lobby = new LobbyWindow(this, netClient, () -> session != null ? session.player().name() : "");
+            lobby = new LobbyWindow(this, netClient, () -> session != null ? session.player().name() : "",
+                    this::challenge);
         }
         lobby.open();
     }
@@ -523,11 +765,17 @@ public class GameFrame extends JFrame {
             if (session != null && saveDao != null && !session.isGameOver()) {
                 saveDao.save(session.snapshot()); // closing anyway, a short block is fine here
             }
+            endRun("QUIT");
+            if (recorder != null) {
+                recorder.close(); // writes what is still queued and join()s the writer thread
+            }
             if (database != null) {
                 database.close();
             }
         } catch (SQLException e) {
             System.err.println("Error while closing: " + e.getMessage());
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
         netClient.disconnect();
         dispose();

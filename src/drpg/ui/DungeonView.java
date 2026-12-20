@@ -4,6 +4,8 @@ import drpg.dungeon.Direction;
 import drpg.dungeon.Dungeon;
 import drpg.game.GameSession;
 import drpg.game.ViewSnapshot;
+import drpg.net.Peers;
+import drpg.net.Protocol;
 
 import javax.swing.JComponent;
 import java.awt.BasicStroke;
@@ -30,10 +32,16 @@ public class DungeonView extends JComponent {
     private static final Color MORTAR = new Color(0x2A, 0x24, 0x1E);
 
     private GameSession session;
+    private Peers peers;
 
     public DungeonView() {
         setPreferredSize(new Dimension(640, 440));
         setOpaque(true);
+    }
+
+    /** Other adventurers to draw (online play), or null. */
+    public void setPeers(Peers peers) {
+        this.peers = peers;
     }
 
     public void setSession(GameSession session) {
@@ -69,6 +77,8 @@ public class DungeonView extends JComponent {
         Direction fwd = v.facing();
         Direction left = fwd.left();
         Direction right = fwd.right();
+
+        java.util.List<Protocol.Peer> here = peers == null ? java.util.List.of() : peers.onFloor(v.floor());
 
         Rectangle[] planes = new Rectangle[MAX_DEPTH + 2];
         for (int i = 0; i < planes.length; i++) {
@@ -128,6 +138,14 @@ public class DungeonView extends JComponent {
             }
             if (depth > 0 && v.hasEnemyAt(cx, cy)) {
                 drawEnemy(g, plane(w, h, depth + 0.5), depth);
+            }
+            if (depth > 0) {
+                for (Protocol.Peer p : here) {
+                    if (p.x() == cx && p.y() == cy) {
+                        drawAdventurer(g, plane(w, h, depth + 0.5), depth, p);
+                        break;
+                    }
+                }
             }
         }
 
@@ -240,6 +258,28 @@ public class DungeonView extends JComponent {
         g.setColor(new Color(255, 60, 40));
         g.fillOval(bx + bw / 2 - eye * 2, by - bh / 10, eye, eye);
         g.fillOval(bx + bw / 2 + eye, by - bh / 10, eye, eye);
+    }
+
+    /** Another player: a cloaked figure with a lantern and a name tag. */
+    private static void drawAdventurer(Graphics2D g, Rectangle mid, int depth, Protocol.Peer p) {
+        double f = Math.min(1, light(depth) + 0.25);
+        int bw = (int) (mid.width * 0.22);
+        int bh = (int) (mid.height * 0.62);
+        int bx = mid.x + (mid.width - bw) / 2;
+        int by = mid.y + mid.height - bh - mid.height / 20;
+        g.setColor(shade(new Color(0x30, 0x60, 0x70), f));
+        g.fill(new Polygon(new int[]{bx, bx + bw, bx + bw / 2}, new int[]{by + bh, by + bh, by + bh / 6}, 3));
+        g.fillOval(bx + bw / 4, by, bw / 2, bw / 2);
+        int lamp = Math.max(3, bw / 5);
+        g.setColor(new Color(255, 220, 120));
+        g.fillOval(bx + bw - lamp / 2, by + bh / 2, lamp, lamp);
+        String label = p.name() + " (Lv " + p.level() + ")";
+        g.setFont(Theme.MONO_SMALL);
+        int tw = g.getFontMetrics().stringWidth(label);
+        g.setColor(new Color(0, 0, 0, 150));
+        g.fillRect(bx + bw / 2 - tw / 2 - 4, by - 20, tw + 8, 16);
+        g.setColor(Theme.PEER);
+        g.drawString(label, bx + bw / 2 - tw / 2, by - 8);
     }
 
     private static void drawCompass(Graphics2D g, int w, ViewSnapshot v) {

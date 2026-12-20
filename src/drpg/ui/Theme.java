@@ -25,6 +25,8 @@ public final class Theme {
     public static final Color HP = new Color(0xC0, 0x40, 0x40);
     public static final Color MP = new Color(0x40, 0x70, 0xD0);
     public static final Color XP = new Color(0x60, 0xB0, 0x50);
+    /** Other adventurers in the same dungeon (online). */
+    public static final Color PEER = new Color(0x50, 0xC8, 0xD8);
 
     public static final Font MONO = new Font(Font.MONOSPACED, Font.PLAIN, 14);
     public static final Font MONO_SMALL = new Font(Font.MONOSPACED, Font.PLAIN, 12);

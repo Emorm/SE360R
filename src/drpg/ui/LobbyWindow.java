@@ -13,17 +13,21 @@ import javax.swing.JList;
 import javax.swing.JPanel;
 import javax.swing.JSplitPane;
 import javax.swing.JTextField;
+import javax.swing.ListSelectionModel;
 import javax.swing.SwingWorker;
 import java.awt.BorderLayout;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
+import java.awt.GridLayout;
 import java.util.List;
 import java.util.concurrent.ExecutionException;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 
 /**
- * Online lobby: connect to the leaderboard server, chat with other players and see the shared
- * leaderboard. Network callbacks arrive on the EDT (see {@link NetClient}).
+ * Online lobby: connect to the server, chat with other players, see who is online (and their duel
+ * record), challenge them to the arena and see the shared leaderboard. Network callbacks arrive on
+ * the EDT (see {@link NetClient}).
  */
 public class LobbyWindow extends JDialog implements NetClient.Listener {
 
@@ -38,11 +42,17 @@ public class LobbyWindow extends JDialog implements NetClient.Listener {
     private final DefaultListModel<String> scores = new DefaultListModel<>();
     private final JTextField input = field("", 30);
     private final JButton sendButton = Theme.button("Send");
+    private final DefaultListModel<Protocol.PlayerInfo> players = new DefaultListModel<>();
+    private final JList<Protocol.PlayerInfo> playerList = Theme.dark(new JList<>(players));
+    private final JButton challengeButton = Theme.button("Challenge to a duel");
+    private final JLabel expeditionLabel = Theme.label(" ", Theme.MONO_SMALL, Theme.PEER);
+    private final Consumer<String> challenger;
 
-    public LobbyWindow(JFrame owner, NetClient client, Supplier<String> defaultName) {
+    public LobbyWindow(JFrame owner, NetClient client, Supplier<String> defaultName, Consumer<String> challenger) {
         super(owner, "Online Lobby", false);
         this.client = client;
         this.defaultName = defaultName;
+        this.challenger = challenger;
         client.addListener(this);
 
         JPanel root = new JPanel(new BorderLayout(6, 6));
@@ -70,7 +80,25 @@ public class LobbyWindow extends JDialog implements NetClient.Listener {
         scorePanel.setBorder(Theme.titled("Online Leaderboard"));
         JList<String> scoreList = Theme.dark(new JList<>(scores));
         scorePanel.add(Theme.scroll(scoreList), BorderLayout.CENTER);
-        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, chatPanel, scorePanel);
+
+        JPanel playerPanel = new JPanel(new BorderLayout(0, 4));
+        playerPanel.setOpaque(false);
+        playerPanel.setBorder(Theme.titled("Players online (duel record)"));
+        playerList.setSelectionMode(ListSelectionModel.SINGLE_SELECTION);
+        playerList.setFont(Theme.MONO_SMALL);
+        playerList.addListSelectionListener(e -> updateControls());
+        playerPanel.add(Theme.scroll(playerList), BorderLayout.CENTER);
+        JPanel arena = new JPanel(new GridLayout(2, 1, 0, 2));
+        arena.setOpaque(false);
+        arena.add(challengeButton);
+        arena.add(expeditionLabel);
+        playerPanel.add(arena, BorderLayout.SOUTH);
+
+        JPanel side = new JPanel(new GridLayout(2, 1, 0, 6));
+        side.setOpaque(false);
+        side.add(playerPanel);
+        side.add(scorePanel);
+        JSplitPane split = new JSplitPane(JSplitPane.HORIZONTAL_SPLIT, chatPanel, side);
         split.setResizeWeight(0.6);
         split.setBorder(null);
         split.setOpaque(false);
@@ -85,9 +113,15 @@ public class LobbyWindow extends JDialog implements NetClient.Listener {
         connectButton.addActionListener(e -> toggleConnection());
         sendButton.addActionListener(e -> sendChat());
         input.addActionListener(e -> sendChat());
+        challengeButton.addActionListener(e -> {
+            Protocol.PlayerInfo target = playerList.getSelectedValue();
+            if (target != null) {
+                challenger.accept(target.name());
+            }
+        });
 
         setContentPane(root);
-        setPreferredSize(new Dimension(820, 460));
+        setPreferredSize(new Dimension(900, 560));
         pack();
         setLocationRelativeTo(owner);
         updateControls();
@@ -171,6 +205,8 @@ public class LobbyWindow extends JDialog implements NetClient.Listener {
         nameField.setEnabled(!online);
         input.setEnabled(online);
         sendButton.setEnabled(online);
+        Protocol.PlayerInfo selected = playerList.getSelectedValue();
+        challengeButton.setEnabled(online && selected != null && !selected.name().equals(client.name()));
     }
 
     // ---- NetClient.Listener (called on the EDT) ----------------------------------
@@ -199,7 +235,27 @@ public class LobbyWindow extends JDialog implements NetClient.Listener {
     }
 
     @Override
+    public void onPlayers(List<Protocol.PlayerInfo> list) {
+        String selected = playerList.getSelectedValue() != null ? playerList.getSelectedValue().name() : null;
+        players.clear();
+        for (Protocol.PlayerInfo p : list) {
+            players.addElement(p);
+            if (p.name().equals(selected)) {
+                playerList.setSelectedIndex(players.size() - 1);
+            }
+        }
+        updateControls();
+    }
+
+    @Override
+    public void onExpedition(long seed) {
+        expeditionLabel.setText("Today's expedition seed: " + seed);
+    }
+
+    @Override
     public void onDisconnected() {
+        players.clear();
+        expeditionLabel.setText(" ");
         status.setText("Offline");
         chat.append("* Disconnected from server.");
         updateControls();

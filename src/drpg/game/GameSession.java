@@ -5,6 +5,8 @@ import drpg.combat.CombatEngine;
 import drpg.combat.CombatOutcome;
 import drpg.combat.Dice;
 import drpg.db.HistoryDao;
+import drpg.history.EventType;
+import drpg.history.GameEvent;
 import drpg.dungeon.Direction;
 import drpg.dungeon.Dungeon;
 import drpg.dungeon.DungeonGenerator;
@@ -21,11 +23,13 @@ import drpg.util.RandomTable;
 
 import java.awt.Point;
 import java.sql.SQLException;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
 import java.util.TreeMap;
+import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 
@@ -65,7 +69,7 @@ public class GameSession {
     private CombatEngine combat;
     private Encounter encounter;
     private boolean gameOver;
-    private HistoryDao history;   // null = history is not recorded
+    private Consumer<GameEvent> history;   // null = history is not recorded
 
     /** Creates a session without a floor. Call {@link #enterFloor(int)} before playing. */
     public GameSession(Player player, long seed, List<EnemyTemplate> enemyTemplates, List<Item> itemCatalog,
@@ -163,26 +167,59 @@ public class GameSession {
         enterFloor(floor + 1);
         player.heal(player.maxHp() / 4);
         player.restoreMp(player.maxMp());
-        record("DESCEND", "Went down to floor " + floor);
+        record(EventType.DESCEND, "floor " + floor, "Went down to floor " + floor);
+        recordWithSnapshot(EventType.FLOOR_ENTERED, "floor " + floor, "Arrived on floor " + floor);
         return true;
     }
 
     // ---- history ---------------------------------------------------------------
 
-    public synchronized void setHistory(HistoryDao history) {
-        this.history = history;
+    /**
+     * Writes every event straight into the game_history table, on the thread that caused it.
+     * Simple, but every step waits for the disk; the game itself uses {@link #setHistory(Consumer)}
+     * with a background writer instead.
+     */
+    public synchronized void setHistory(HistoryDao dao) {
+        setHistory(dao == null ? null : event -> {
+            try {
+                dao.add(null, event);
+            } catch (SQLException e) {
+                System.err.println("Could not record history: " + e.getMessage());
+            }
+        });
     }
 
-    /** Writes one move into the game_history table. */
-    private void record(String action, String detail) {
+    /** Sends every event of this session to the given consumer (null switches recording off). */
+    public synchronized void setHistory(Consumer<GameEvent> sink) {
+        this.history = sink;
+    }
+
+    /** Records one event with the current position and the character's vital numbers. */
+    private void record(EventType type, String subject, String detail) {
+        emit(type, subject, detail, false);
+    }
+
+    /** Records one event plus a full copy of the character (stats, equipment, inventory). */
+    private void recordWithSnapshot(EventType type, String subject, String detail) {
+        emit(type, subject, detail, true);
+    }
+
+    private void emit(EventType type, String subject, String detail, boolean withSnapshot) {
         if (history == null) {
             return;
         }
-        try {
-            history.add(player.name(), action, floor, x, y, facing.name(), detail);
-        } catch (SQLException e) {
-            System.err.println("Could not record history: " + e.getMessage());
-        }
+        history.accept(new GameEvent(player.name(), type, subject, detail,
+                LocalDateTime.now().withNano(0).toString(), floor, x, y, facing.name(),
+                player.level(), player.xp(), player.hp(), player.maxHp(), player.mp(), player.maxMp(),
+                player.gold(), withSnapshot ? snapshot() : null));
+    }
+
+    /**
+     * Records an event that happened outside the game rules, such as saving, exporting or a duel
+     * message. Safe to call from any thread.
+     */
+    public synchronized void recordEvent(EventType type, String subject, String detail, boolean withSnapshot) {
+        emit(type, subject, detail, withSnapshot);
     }
 
     private void spawnRoamers() {
@@ -240,7 +277,7 @@ public class GameSession {
         if (canAct()) {
             facing = facing.left();
             reveal();
-            record("TURN_LEFT", "Now facing " + facing);
+            record(EventType.TURN_LEFT, facing.name(), "Now facing " + facing);
         }
     }
 
@@ -248,7 +285,7 @@ public class GameSession {
         if (canAct()) {
             facing = facing.right();
             reveal();
-            record("TURN_RIGHT", "Now facing " + facing);
+            record(EventType.TURN_RIGHT, facing.name(), "Now facing " + facing);
         }
     }
 
@@ -263,7 +300,7 @@ public class GameSession {
         int nx = x + direction.dx;
         int ny = y + direction.dy;
         if (!dungeon.isWalkable(nx, ny)) {
-            record("BLOCKED", "Bumped into a wall going " + direction);
+            record(EventType.BLOCKED, direction.name(), "Bumped into a wall going " + direction);
             return new MoveResult(MoveResult.Status.BLOCKED, null, List.of("You bump into a wall."));
         }
         x = nx;
@@ -276,11 +313,12 @@ public class GameSession {
             player.heal(1);
         }
         reveal();
-        record("MOVE", "Moved " + direction);
+        record(EventType.MOVE, direction.name(), "Moved " + direction);
 
         List<String> messages = new ArrayList<>();
         if (dungeon.isStairs(x, y)) {
             messages.add("You find stairs leading down. Press F (Descend) to go deeper.");
+            record(EventType.STAIRS_FOUND, "floor " + floor, "Found the stairs down");
         }
         RoamingEnemy roamer = roamerAt(x, y);
         if (roamer != null) {
@@ -380,7 +418,8 @@ public class GameSession {
         Enemy enemy = new Enemy(template, floor);
         encounter = new Encounter(enemy, source);
         combat = new CombatEngine(player, enemy, dice);
-        record("ENCOUNTER", "Met a " + enemy.name());
+        record(EventType.ENCOUNTER, enemy.name(), (source != null ? "Caught by a roaming " : "Met a ")
+                + enemy.name() + " (" + enemy.hp() + " HP, AC " + enemy.armorClass() + ")");
         return encounter;
     }
 
@@ -389,7 +428,7 @@ public class GameSession {
             throw new IllegalStateException("Not in combat");
         }
         List<String> messages = combat.perform(action);
-        record(action.name(), String.join(" ", messages));
+        record(EventType.valueOf(action.name()), combat.enemy().name(), String.join(" ", messages));
         return messages;
     }
 
@@ -404,7 +443,6 @@ public class GameSession {
         }
         List<String> messages = new ArrayList<>();
         Enemy enemy = encounter.enemy();
-        record(combat.outcome().name(), "Fight against " + enemy.name() + " ended");
         switch (combat.outcome()) {
             case VICTORY -> {
                 int gold = enemy.goldReward() + random.nextInt(enemy.goldReward() + 1);
@@ -412,7 +450,9 @@ public class GameSession {
                 player.addGold(gold);
                 player.addKill();
                 countKill(enemy.name());
-                messages.addAll(player.gainXp(enemy.xpReward()));
+                record(EventType.VICTORY, enemy.name(), "Defeated the " + enemy.name() + ": +"
+                        + enemy.xpReward() + " XP, +" + gold + " gold");
+                messages.addAll(gainXp(enemy.xpReward()));
                 if (encounter.source() != null) {
                     roamers.remove(encounter.source());
                 }
@@ -422,9 +462,14 @@ public class GameSession {
                 if (encounter.source() != null) {
                     encounter.source().setCooldown(6);
                 }
+                record(EventType.FLED, enemy.name(), "Escaped from the " + enemy.name());
                 messages.add("You catch your breath.");
             }
-            case DEFEAT -> gameOver = true;
+            case DEFEAT -> {
+                gameOver = true;
+                recordWithSnapshot(EventType.DEFEAT, enemy.name(), "Slain by the " + enemy.name()
+                        + " on floor " + floor);
+            }
             default -> throw new IllegalStateException();
         }
         combat = null;
@@ -446,10 +491,35 @@ public class GameSession {
         Item item = eligible.pick(random);
         if (player.isUpgrade(item)) {
             player.equip(item);
+            recordWithSnapshot(EventType.LOOT, item.name(), "Found and equipped " + item.describe());
             return List.of("You found " + item.describe() + " and equip it!");
         }
         player.addItem(item);
+        record(EventType.LOOT, item.name(), "Found " + item.describe());
         return List.of("You found " + item.describe() + ".");
+    }
+
+    /** Adds experience and records every level gained with a full character copy. */
+    private List<String> gainXp(int amount) {
+        int before = player.level();
+        List<String> messages = player.gainXp(amount);
+        for (int level = before + 1; level <= player.level(); level++) {
+            recordWithSnapshot(EventType.LEVEL_UP, "level " + level, "Reached level " + level);
+        }
+        return messages;
+    }
+
+    /**
+     * Applies the reward of a finished arena duel. Duels are fought by a copy of the character at
+     * full health, so only experience and gold change here.
+     */
+    public synchronized List<String> applyDuelResult(String opponent, boolean won, int xp, int gold) {
+        List<String> messages = new ArrayList<>();
+        player.addGold(Math.max(0, gold));
+        recordWithSnapshot(EventType.DUEL_ENDED, opponent, (won ? "Won" : "Lost") + " the duel against "
+                + opponent + ": +" + Math.max(0, xp) + " XP, +" + Math.max(0, gold) + " gold");
+        messages.addAll(gainXp(Math.max(0, xp)));
+        return messages;
     }
 
     private void countKill(String enemyName) {
@@ -478,9 +548,11 @@ public class GameSession {
         if (item.type() == ItemType.POTION) {
             player.removeItem(item);
             int healed = player.heal(item.power() + dice.roll(2, 4));
+            record(EventType.ITEM_USED, item.name(), "Drank " + item.name() + ", recovered " + healed + " HP");
             return "You drink the " + item.name() + " and recover " + healed + " HP.";
         }
         player.equip(item);
+        recordWithSnapshot(EventType.EQUIPPED, item.name(), "Equipped " + item.describe());
         return "You equip the " + item.name() + ".";
     }
 

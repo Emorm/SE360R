@@ -22,6 +22,7 @@ public class MainMenuPanel extends JPanel {
     private final JButton loadGame = Theme.button("Load Game");
     private final JButton importCharacter = Theme.button("Import Character");
     private final JButton highScores = Theme.button("High Scores");
+    private final JButton history = Theme.button("History (SQL)");
     private final JButton lobby = Theme.button("Online Lobby");
     private final JButton quit = Theme.button("Quit");
     private final JLabel status = Theme.label(" ", Theme.MONO, Theme.DIM);
@@ -38,9 +39,9 @@ public class MainMenuPanel extends JPanel {
         center(subtitle);
         column.add(title);
         column.add(subtitle);
-        column.add(Box.createVerticalStrut(30));
+        column.add(Box.createVerticalStrut(20));
 
-        for (JButton b : List.of(newGame, loadGame, importCharacter, highScores, lobby, quit)) {
+        for (JButton b : List.of(newGame, loadGame, importCharacter, highScores, history, lobby, quit)) {
             center(b);
             b.setMaximumSize(new Dimension(260, 44));
             b.setPreferredSize(new Dimension(260, 44));
@@ -56,6 +57,7 @@ public class MainMenuPanel extends JPanel {
         loadGame.addActionListener(e -> frame.chooseSaveToLoad());
         importCharacter.addActionListener(e -> frame.importCharacter());
         highScores.addActionListener(e -> frame.showHighScores());
+        history.addActionListener(e -> frame.showHistory());
         lobby.addActionListener(e -> frame.openLobby());
         quit.addActionListener(e -> frame.quit());
     }
@@ -69,6 +71,7 @@ public class MainMenuPanel extends JPanel {
         loadGame.setEnabled(ready && databaseAvailable);
         importCharacter.setEnabled(ready);
         highScores.setEnabled(ready); // the chronicle works without the database
+        history.setEnabled(ready && databaseAvailable);
         status.setText(message);
     }
 

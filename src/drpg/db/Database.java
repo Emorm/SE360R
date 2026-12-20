@@ -4,10 +4,14 @@ import drpg.model.EnemyTemplate;
 import drpg.model.Item;
 
 import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.HashSet;
+import java.util.Set;
 
 /**
  * Owns the single SQLite connection. DAOs lock on this object while they use the connection,
@@ -99,7 +103,112 @@ public class Database implements AutoCloseable {
                 facing TEXT NOT NULL,
                 detail TEXT,
                 created_at TEXT NOT NULL
+            )""",
+            """
+            CREATE TABLE IF NOT EXISTS runs (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                character_name TEXT NOT NULL,
+                class TEXT NOT NULL,
+                seed INTEGER NOT NULL,
+                start_reason TEXT NOT NULL,
+                started_at TEXT NOT NULL,
+                ended_at TEXT,
+                end_reason TEXT,
+                final_score INTEGER,
+                final_floor INTEGER,
+                final_level INTEGER
+            )""",
+            """
+            CREATE TABLE IF NOT EXISTS character_snapshots (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                history_id INTEGER NOT NULL UNIQUE REFERENCES game_history(id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                class TEXT NOT NULL,
+                str INTEGER NOT NULL,
+                intel INTEGER NOT NULL,
+                dex INTEGER NOT NULL,
+                con INTEGER NOT NULL,
+                level INTEGER NOT NULL,
+                xp INTEGER NOT NULL,
+                hp INTEGER NOT NULL,
+                mp INTEGER NOT NULL,
+                gold INTEGER NOT NULL,
+                kills INTEGER NOT NULL,
+                weapon_id INTEGER NOT NULL,
+                armor_id INTEGER NOT NULL,
+                steps INTEGER NOT NULL
+            )""",
+            """
+            CREATE TABLE IF NOT EXISTS snapshot_items (
+                snapshot_id INTEGER NOT NULL REFERENCES character_snapshots(id) ON DELETE CASCADE,
+                slot INTEGER NOT NULL,
+                item_id INTEGER NOT NULL,
+                PRIMARY KEY (snapshot_id, slot)
             )"""
+    };
+
+    /**
+     * Columns added to {@code game_history} after its first version. Databases created by the first
+     * version get them with ALTER TABLE (see {@link #upgradeHistoryTable()}).
+     */
+    private static final String[][] HISTORY_COLUMNS = {
+            {"run_id", "INTEGER REFERENCES runs(id)"},
+            {"subject", "TEXT NOT NULL DEFAULT ''"},
+            {"level", "INTEGER NOT NULL DEFAULT 0"},
+            {"xp", "INTEGER NOT NULL DEFAULT 0"},
+            {"hp", "INTEGER NOT NULL DEFAULT 0"},
+            {"max_hp", "INTEGER NOT NULL DEFAULT 0"},
+            {"mp", "INTEGER NOT NULL DEFAULT 0"},
+            {"max_mp", "INTEGER NOT NULL DEFAULT 0"},
+            {"gold", "INTEGER NOT NULL DEFAULT 0"}
+    };
+
+    /** Indexes and views, created after the tables are complete. Also handy in DB Browser for SQLite. */
+    private static final String[] VIEWS = {
+            "CREATE INDEX IF NOT EXISTS history_by_run ON game_history (run_id, id)",
+            "CREATE INDEX IF NOT EXISTS history_by_character ON game_history (character_name, id)",
+            "CREATE INDEX IF NOT EXISTS history_by_action ON game_history (action)",
+            """
+            CREATE VIEW IF NOT EXISTS v_runs AS
+            SELECT r.id, r.character_name AS name, r.class, r.seed, r.start_reason AS started_as,
+                   r.started_at, r.ended_at, COALESCE(r.end_reason, 'playing') AS ending,
+                   r.final_score AS score, r.final_floor AS floor, r.final_level AS level,
+                   COALESCE(SUM(h.action = 'MOVE'), 0) AS steps,
+                   COALESCE(SUM(h.action = 'VICTORY'), 0) AS kills,
+                   COALESCE(SUM(h.action IN ('ATTACK', 'ABILITY', 'POTION', 'FLEE')), 0) AS combat_rounds,
+                   COUNT(h.id) AS events
+            FROM runs r LEFT JOIN game_history h ON h.run_id = r.id
+            GROUP BY r.id""",
+            """
+            CREATE VIEW IF NOT EXISTS v_snapshots AS
+            SELECT h.run_id, h.id AS history_id, h.created_at AS at, h.action AS reason, s.name, s.class,
+                   s.level, s.xp, s.hp, h.max_hp, s.mp, h.max_mp, s.str, s.intel, s.dex, s.con,
+                   s.gold, s.kills, s.steps,
+                   CASE WHEN s.weapon_id <= 0 THEN 'Fists' ELSE COALESCE(w.name, '?') END AS weapon,
+                   CASE WHEN s.armor_id <= 0 THEN 'Clothes' ELSE COALESCE(a.name, '?') END AS armor,
+                   (SELECT GROUP_CONCAT(i.name, ', ') FROM snapshot_items si JOIN items i ON i.id = si.item_id
+                    WHERE si.snapshot_id = s.id) AS inventory
+            FROM character_snapshots s
+            JOIN game_history h ON h.id = s.history_id
+            LEFT JOIN items w ON w.id = s.weapon_id
+            LEFT JOIN items a ON a.id = s.armor_id""",
+            """
+            CREATE VIEW IF NOT EXISTS v_kills_by_enemy AS
+            SELECT subject AS enemy, COUNT(*) AS kills, MIN(floor) AS first_floor, MAX(floor) AS deepest_floor
+            FROM game_history WHERE action = 'VICTORY'
+            GROUP BY subject ORDER BY kills DESC, enemy""",
+            """
+            CREATE VIEW IF NOT EXISTS v_deaths AS
+            SELECT created_at AS at, character_name AS name, floor, level, subject AS killed_by
+            FROM game_history WHERE action = 'DEFEAT' ORDER BY id DESC""",
+            """
+            CREATE VIEW IF NOT EXISTS v_action_counts AS
+            SELECT action, COUNT(*) AS times, MIN(created_at) AS first_time, MAX(created_at) AS last_time
+            FROM game_history GROUP BY action ORDER BY times DESC""",
+            """
+            CREATE VIEW IF NOT EXISTS v_duels AS
+            SELECT created_at AS at, character_name AS name, subject AS opponent, detail AS result
+            FROM game_history WHERE action = 'DUEL_ENDED' ORDER BY id DESC"""
     };
 
     private final Connection connection;
@@ -110,6 +219,8 @@ public class Database implements AutoCloseable {
             st.execute("PRAGMA foreign_keys = ON");
         }
         createSchema();
+        upgradeHistoryTable();
+        createViews();
         seedDefaults();
     }
 
@@ -130,6 +241,35 @@ public class Database implements AutoCloseable {
     private synchronized void createSchema() throws SQLException {
         try (Statement st = connection.createStatement()) {
             for (String sql : SCHEMA) {
+                st.execute(sql);
+            }
+        }
+    }
+
+    /**
+     * Adds the newer {@code game_history} columns to a database made by an older version of the game.
+     * {@link DatabaseMetaData} tells which columns the table already has.
+     */
+    private synchronized void upgradeHistoryTable() throws SQLException {
+        Set<String> existing = new HashSet<>();
+        DatabaseMetaData meta = connection.getMetaData();
+        try (ResultSet rs = meta.getColumns(null, null, "game_history", null)) {
+            while (rs.next()) {
+                existing.add(rs.getString("COLUMN_NAME").toLowerCase());
+            }
+        }
+        try (Statement st = connection.createStatement()) {
+            for (String[] column : HISTORY_COLUMNS) {
+                if (!existing.contains(column[0])) {
+                    st.execute("ALTER TABLE game_history ADD COLUMN " + column[0] + " " + column[1]);
+                }
+            }
+        }
+    }
+
+    private synchronized void createViews() throws SQLException {
+        try (Statement st = connection.createStatement()) {
+            for (String sql : VIEWS) {
                 st.execute(sql);
             }
         }

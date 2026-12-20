@@ -77,6 +77,7 @@ public class GamePanel extends JPanel {
         actions.add(button("Export", frame::exportCharacter));
         actions.add(button("Lobby", frame::openLobby));
         actions.add(button("Scores", frame::showHighScores));
+        actions.add(button("History", frame::showHistory));
         actions.add(button("Menu", frame::saveAndExitToMenu));
 
         JPanel controls = new JPanel(new GridLayout(2, 1, 0, 8));
@@ -122,6 +123,12 @@ public class GamePanel extends JPanel {
         });
     }
 
+    /** Lets the map and the 3D view show other adventurers (online play). */
+    public void setPeers(drpg.net.Peers peers) {
+        view.setPeers(peers);
+        miniMap.setPeers(peers);
+    }
+
     public void setSession(GameSession session) {
         this.session = session;
         view.setSession(session);
@@ -139,6 +146,7 @@ public class GamePanel extends JPanel {
         miniMap.repaint();
         stats.update(session.player());
         descendButton.setEnabled(session.onStairs());
+        frame.reportPosition(); // online: tell the others in the same dungeon (only sent when it changed)
     }
 
     public void log(String message) {

@@ -126,7 +126,18 @@ public class CharacterCreationPanel extends JPanel {
         JButton randomSeed = Theme.button("Random");
         randomSeed.addActionListener(e -> seedField.setText(String.valueOf(new Random().nextInt(1_000_000))));
         p.add(Box.createVerticalStrut(8));
-        p.add(row(Theme.label("Dungeon seed ", Theme.MONO, Theme.TEXT), seedField, randomSeed));
+        JButton expedition = Theme.button("Expedition");
+        expedition.setToolTipText("Today's shared dungeon: everyone online with this seed sees each other");
+        expedition.addActionListener(e -> {
+            Long seed = frame.expeditionSeed();
+            if (seed == null) {
+                error.setText("Connect in the Online Lobby first to join today's expedition.");
+            } else {
+                seedField.setText(String.valueOf(seed));
+                error.setText(" ");
+            }
+        });
+        p.add(row(Theme.label("Dungeon seed ", Theme.MONO, Theme.TEXT), seedField, randomSeed, expedition));
         return p;
     }
 
