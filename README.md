@@ -14,6 +14,18 @@ Two things go beyond the single-player core:
 - JDK 17 or newer on the `PATH` (`java` and `javac`)
 - Windows: the scripts are `.bat` files. The libraries are already in `lib/`: the SQLite JDBC driver and the JUnit 5 console launcher.
 
+## Download and play (no build needed)
+
+Go to the [Releases](https://github.com/Emorm/SE360R/releases) page, download `DungeonDelver.zip` and unzip it. It needs Java 17 or newer.
+
+- **Windows:** double-click `Start Game.bat` (server: `Start Server.bat`).
+- **macOS:** double-click `Start Game.command` (server: `Start Server.command`). The first time, right-click it and choose **Open**.
+- **Any system:** `java -jar DungeonDelver.jar`
+
+The game keeps `drpg.db` and `chronicle.txt` next to the JAR.
+
+To make a new package after changing the code, run `package.bat` (Windows) or `./package.sh` (macOS/Linux). It writes `dist/DungeonDelver.jar` (game, server and SQLite in one file) together with the launchers from `app/`.
+
 ## How to run
 
 | Script | What it does |

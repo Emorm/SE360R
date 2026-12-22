@@ -10,3 +10,4 @@ out/
 bin/
 chronicle.txt
 *.dchar
+dist/
